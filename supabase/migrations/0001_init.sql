@@ -11,30 +11,43 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 
-drop policy if exists "profiles: read own" on public.profiles;
-create policy "profiles: read own"
-  on public.profiles for select
-  using (auth.uid() = id);
-
-drop policy if exists "profiles: admins read all" on public.profiles;
-create policy "profiles: admins read all"
-  on public.profiles for select
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
+-- SECURITY DEFINER helper to check admin role without triggering recursion
+-- in policies that themselves live on public.profiles.
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin'
   );
+$$;
+
+revoke all on function public.is_admin() from public;
+grant execute on function public.is_admin() to anon, authenticated;
+
+drop policy if exists "profiles: read own or admin" on public.profiles;
+create policy "profiles: read own or admin"
+  on public.profiles for select
+  using (auth.uid() = id or public.is_admin());
 
 drop policy if exists "profiles: admins update" on public.profiles;
 create policy "profiles: admins update"
   on public.profiles for update
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin());
+
+drop policy if exists "profiles: admins insert" on public.profiles;
+create policy "profiles: admins insert"
+  on public.profiles for insert
+  with check (public.is_admin());
+
+drop policy if exists "profiles: admins delete" on public.profiles;
+create policy "profiles: admins delete"
+  on public.profiles for delete
+  using (public.is_admin());
 
 -- Auto-create a profile row whenever a new auth user signs up.
 create or replace function public.handle_new_user()
@@ -74,18 +87,8 @@ create policy "site_content: public read"
 drop policy if exists "site_content: admin write" on public.site_content;
 create policy "site_content: admin write"
   on public.site_content for all
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  )
-  with check (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin())
+  with check (public.is_admin());
 
 -- Media (editable photos) -----------------------------------------------------
 create table if not exists public.media (
@@ -106,18 +109,8 @@ create policy "media: public read"
 drop policy if exists "media: admin write" on public.media;
 create policy "media: admin write"
   on public.media for all
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  )
-  with check (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin())
+  with check (public.is_admin());
 
 -- Retreats --------------------------------------------------------------------
 create table if not exists public.retreats (
@@ -142,18 +135,8 @@ create policy "retreats: public read"
 drop policy if exists "retreats: admin write" on public.retreats;
 create policy "retreats: admin write"
   on public.retreats for all
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  )
-  with check (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin())
+  with check (public.is_admin());
 
 -- Bookings --------------------------------------------------------------------
 create table if not exists public.bookings (
@@ -178,22 +161,12 @@ create policy "bookings: public insert"
 drop policy if exists "bookings: admin read" on public.bookings;
 create policy "bookings: admin read"
   on public.bookings for select
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin());
 
 drop policy if exists "bookings: admin update" on public.bookings;
 create policy "bookings: admin update"
   on public.bookings for update
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (public.is_admin());
 
 -- Storage bucket for uploaded photos ------------------------------------------
 insert into storage.buckets (id, name, public)
@@ -208,20 +181,8 @@ create policy "site-media: public read"
 drop policy if exists "site-media: admin write" on storage.objects;
 create policy "site-media: admin write"
   on storage.objects for all
-  using (
-    bucket_id = 'site-media'
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  )
-  with check (
-    bucket_id = 'site-media'
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
+  using (bucket_id = 'site-media' and public.is_admin())
+  with check (bucket_id = 'site-media' and public.is_admin());
 
 -- Promote an admin (run AFTER signing up that email at /admin/login):
 -- update public.profiles set role = 'admin' where email = 'you@example.com';
